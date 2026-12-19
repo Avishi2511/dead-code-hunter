@@ -131,6 +131,8 @@ class ProjectIndex:
         self.binding_by_id: dict[str, ImportBinding] = {}
         self.extras: dict[str, Any] = {}
         self.unresolved_attrs: dict[str, list[Location]] = {}
+        # (owner node id, attribute name, location) for every `.attr` on an object of unknown type
+        self.unresolved_access: list[tuple[str, str, Location]] = []
         self.string_literals: list[StringLit] = []
         self.unreachable: list[UnreachableBlock] = []
         self.warnings: list[str] = []

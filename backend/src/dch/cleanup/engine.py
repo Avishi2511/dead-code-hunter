@@ -114,6 +114,10 @@ def note_referrers(finding: Finding, suggestion: Suggestion) -> None:
         ):
             continue
         name = ref.node_id.partition(":")[2]
+        if ref.kind == "maybe_calls":  # matched by name only, so a hint rather than a reference
+            if ref.liveness != "dead":
+                suggestion.static_notes.append(f"may be called by name from: {name}")
+            continue
         if ref.liveness == "test_only":
             suggestion.static_notes.append(f"still referenced from tests: {name}")
             suggestion.static_check = "fail"

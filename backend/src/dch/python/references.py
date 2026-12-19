@@ -225,7 +225,10 @@ class ReferenceVisitor(cst.CSTVisitor):
         res = self.r.eval_attribute(self.m, node, self.local, False)
         self.emit(res.via, node, self.edge_kind(node))
         if res.miss:
-            self.p.unresolved_attrs.setdefault(node.attr.value, []).append(self.loc(node))
+            location = self.loc(node)
+            self.p.unresolved_attrs.setdefault(node.attr.value, []).append(location)
+            if not self.suppress:
+                self.p.unresolved_access.append((self.owner, node.attr.value, location))
         return True
 
     def visit_Call(self, node: cst.Call) -> bool:

@@ -25,6 +25,7 @@ PROPAGATING = {
     "registers_hook",
     "auto_live",
     "overrides",
+    "maybe_calls",  # name-based fallback; propagates only once attrs["requires"] is reached
 }
 
 
@@ -94,15 +95,28 @@ class CodeGraph:
         return [self.nodes[e.dst] for e in self.out_edges(node_id) if e.kind == "contains"]
 
     def reachable(self, roots: list[str]) -> dict[str, str]:
-        """Fixpoint reachability over propagating edges. Returns node id -> predecessor id."""
+        """Fixpoint reachability over propagating edges. Returns node id -> predecessor id.
+
+        An edge with ``attrs["requires"]`` propagates only once that node is reachable too.
+        """
         parent: dict[str, str] = {r: ROOT_ID for r in roots if r in self.nodes}
         stack = list(parent)
+        waiting: dict[str, list[tuple[str, str]]] = defaultdict(list)  # required -> [(dst, src)]
         while stack:
             current = stack.pop()
+            for dst, src in waiting.pop(current, []):
+                if dst not in parent:
+                    parent[dst] = src
+                    stack.append(dst)
             for edge in self.out_edges(current):
-                if edge.kind in PROPAGATING and edge.dst in self.nodes and edge.dst not in parent:
-                    parent[edge.dst] = current
-                    stack.append(edge.dst)
+                if edge.kind not in PROPAGATING or edge.dst not in self.nodes or edge.dst in parent:
+                    continue
+                required = edge.attrs.get("requires")
+                if required is not None and required not in parent:
+                    waiting[required].append((edge.dst, current))
+                    continue
+                parent[edge.dst] = current
+                stack.append(edge.dst)
         return parent
 
     def to_data(self) -> GraphData:

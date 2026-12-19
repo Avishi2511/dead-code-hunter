@@ -39,9 +39,10 @@ def names(result, type_):
     return {f.name for f in result.findings if f.type == type_}
 
 
-def test_without_verifier_the_untyped_call_is_a_false_positive():
+def test_without_verifier_the_untyped_call_is_matched_by_name():
+    # `repo` has no known type, so `repo.find()` keeps every live class's `find` alive.
     result = scan_tree(make_tree(SOURCE), verifier="none")
-    assert names(result, "unused_method") == {"Repo.find", "Repo.stale"}
+    assert names(result, "unused_method") == {"Repo.stale"}
 
 
 @pytest.mark.parametrize("verifier", VERIFIERS)
@@ -63,4 +64,4 @@ def test_verifier_with_no_references_adds_supporting_evidence(verifier):
 def test_expired_time_budget_skips_verification_with_a_warning():
     result = scan_tree(make_tree(SOURCE), verifier="jedi", time_budget_s=1e-9)
     assert any("verification skipped" in w.lower() for w in result.warnings)
-    assert names(result, "unused_method") == {"Repo.find", "Repo.stale"}
+    assert names(result, "unused_method") == {"Repo.stale"}

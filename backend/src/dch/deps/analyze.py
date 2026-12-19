@@ -14,7 +14,7 @@ from dch.config import Config
 from dch.deps.manifests import Dependency, is_manifest, normalize, read_dependencies
 from dch.engine.detectors import Candidate
 from dch.engine.index import is_config_file
-from dch.frameworks.entrypoints import is_script_file
+from dch.frameworks.entrypoints import command_head, is_markdown, is_script_file, markdown_code_lines
 from dch.graph.model import Node
 from dch.python.model import ProjectIndex
 from dch.result import Location
@@ -115,6 +115,14 @@ def word_pattern(names: list[str]) -> re.Pattern[str]:
 def scan_text_usage(files: dict[str, str], dep_names: dict[str, list[str]], usage: dict[str, Usage]) -> None:
     patterns = {norm: word_pattern(names) for norm, names in dep_names.items()}
     for path, text in files.items():
+        if is_markdown(path):
+            # Documented run commands only: a tool named as the command itself, not `pip install x`.
+            for number, line in enumerate(markdown_code_lines(text), start=1):
+                head = command_head(line)
+                for norm, pattern in patterns.items():
+                    if head and pattern.fullmatch(head):
+                        usage[norm].cli.append(Location(file=path, line=number))
+            continue
         if path.endswith(".py") or is_manifest(path) or not (is_script_file(path) or is_config_file(path)):
             continue
         strong = is_script_file(path)

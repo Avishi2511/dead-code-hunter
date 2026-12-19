@@ -61,6 +61,25 @@ def add_class_edges(project: ProjectIndex, resolver: Resolver) -> None:
                         g.add_edge(base_method, mid, "overrides")
 
 
+def add_unresolved_call_edges(project: ProjectIndex) -> None:
+    """Name-based fallback for `.attr` on objects whose type is unknown.
+
+    ``request.app.state.service.handle_chat(...)`` cannot be resolved statically, so without
+    this every method reached only that way, and everything it calls, would look dead. Link
+    the accessing code to each method with that name. The edge counts only once the method's
+    class is itself reachable, so methods of genuinely unused classes stay dead.
+    """
+    methods: dict[str, list[tuple[str, str]]] = {}
+    for cls_id, info in project.classes.items():
+        for name, ids in info.methods.items():
+            for mid in ids:
+                if project.graph.nodes[mid].kind == "method":
+                    methods.setdefault(name, []).append((cls_id, mid))
+    for owner, attr, location in project.unresolved_access:
+        for cls_id, mid in methods.get(attr, []):
+            project.graph.add_edge(owner, mid, "maybe_calls", location=location, requires=cls_id)
+
+
 def build_python_graph(tree: SourceTree, graph: CodeGraph) -> tuple[ProjectIndex, Resolver]:
     project = build_index(tree, graph)
     resolver = Resolver(project)
@@ -69,6 +88,7 @@ def build_python_graph(tree: SourceTree, graph: CodeGraph) -> tuple[ProjectIndex
     add_class_edges(project, resolver)
     classify_apps(project)
     extract_references(project, resolver, hooks=[FastApiHooks(project)])
+    add_unresolved_call_edges(project)
     finalize_routes(project)
     find_unreachable(project)
     logger.info("Graph: %d nodes, %d edges", len(graph.nodes), len(graph.edges))

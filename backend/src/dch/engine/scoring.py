@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 from dataclasses import dataclass, field
 
-from dch.engine.detectors import Candidate
+from dch.engine.detectors import KIND_TO_TYPE, Candidate
 from dch.engine.index import StringIndex, TextIndex
 from dch.graph.model import CodeGraph, Edge
 from dch.python.model import ModuleInfo, ProjectIndex
@@ -53,6 +53,11 @@ BENIGN_DECORATORS = {
 NOISE_EDGES = {"contains", "auto_live"}
 LOW_CONFIDENCE_DIRS = ("scripts/", "tools/")
 MAX_REFS = 20
+# A dead caller whose own weakening evidence reaches this is "maybe live", and so is its callee.
+DOUBTFUL_CALLER_DELTA = -15
+INHERITED_DOUBT = -30
+MAX_DOUBT_WALK = 500
+DOUBT_TYPES = {**KIND_TO_TYPE, "module": "unused_module"}
 
 
 def level_for(confidence: int) -> Level:
@@ -82,6 +87,7 @@ class Scorer:
     def __init__(self, ctx: ScoringContext) -> None:
         self.ctx = ctx
         self.g = ctx.graph
+        self._own_doubt: dict[str, int] = {}
 
     def score(self, cand: Candidate) -> Finding:
         evidence: list[Evidence] = []
@@ -140,10 +146,13 @@ class Scorer:
     # ---- evidence --------------------------------------------------------------------------
 
     def incoming(self, cand: Candidate) -> list[Edge]:
+        return self.incoming_to(cand.node_ids)
+
+    def incoming_to(self, node_ids: list[str]) -> list[Edge]:
         """Incoming reference edges, looking through import bindings to the code that uses them."""
         edges: list[Edge] = []
         seen: set[str] = set()
-        stack = list(cand.node_ids)
+        stack = list(node_ids)
         while stack:
             node_id = stack.pop()
             if node_id in seen:
@@ -198,6 +207,21 @@ class Scorer:
                         text=f"Only referenced by dead code: {names} (also dead)",
                     )
                 )
+                doubtful = self.doubtful_dead_caller(dead_sources)
+                if doubtful is not None:
+                    caller = self.g.nodes[doubtful]
+                    evidence.append(
+                        Evidence(
+                            polarity="weakens",
+                            code="doubtful_dead_caller",
+                            text=f"Reached through `{caller.name}`, which is flagged as dead "
+                            "but may still be in use",
+                            locations=[Location(file=caller.file, line=caller.line or 1)]
+                            if caller.file
+                            else [],
+                        )
+                    )
+                    delta += INHERITED_DOUBT
         if not test_sources and cand.type != "unused_module":
             evidence.append(
                 Evidence(polarity="supports", code="no_test_refs", text="Not referenced by any test")
@@ -228,6 +252,45 @@ class Scorer:
             )
             delta += 4
         return delta
+
+    def own_doubt(self, node_id: str) -> int:
+        """Weakening delta a dead node would get as a finding of its own (0 if none)."""
+        if node_id in self._own_doubt:
+            return self._own_doubt[node_id]
+        self._own_doubt[node_id] = 0  # guard against re-entry
+        node = self.g.nodes[node_id]
+        kind = DOUBT_TYPES.get(node.kind)
+        delta = 0
+        # A route handler is judged through its route (and its route decorator is not unknown).
+        if kind is not None and node.file and not node.attrs.get("route_handler"):
+            probe = Candidate(kind, node_id, node.name, node.file, node.line or 1, node.end_line or 1)
+            delta = self.weakening_evidence(probe, [])
+            short = node.name.rsplit(".", 1)[-1]
+            if short.startswith("_") and not short.startswith("__"):
+                delta -= 3  # drop the private-name bonus: it is not evidence of use
+        self._own_doubt[node_id] = delta
+        return delta
+
+    def doubtful_dead_caller(self, dead_sources: list[str]) -> str | None:
+        """A dead node upstream of ``dead_sources`` that may in fact be live, if any.
+
+        "Only referenced by dead code" is only as strong as the weakest of those callers: if one
+        of them is doubtful (accessed on an untyped object, named in a string, wrapped by an
+        unknown decorator, ...), everything reached only through it inherits that doubt.
+        """
+        seen: set[str] = set()
+        queue = list(dead_sources)
+        while queue and len(seen) < MAX_DOUBT_WALK:
+            node_id = queue.pop(0)
+            if node_id in seen:
+                continue
+            seen.add(node_id)
+            if self.own_doubt(node_id) <= DOUBTFUL_CALLER_DELTA:
+                return node_id
+            for edge in self.incoming_to([node_id]):
+                if self.g.nodes[edge.src].liveness == "dead" and edge.src not in seen:
+                    queue.append(edge.src)
+        return None
 
     def weakening_evidence(self, cand: Candidate, evidence: list[Evidence]) -> int:
         if cand.type == "unused_import":

@@ -37,6 +37,39 @@ def is_script_file(path: str) -> bool:
     )
 
 
+FENCE_RE = re.compile(r"^\s*(```|~~~)")
+COMMAND_PREFIX_RE = re.compile(
+    r"^(?:[$>]\s*)?(?:(?:uv|poetry|pipenv|pdm|hatch)\s+run\s+|python[\d.]*\s+-m\s+)?"
+)
+
+
+def is_markdown(path: str) -> bool:
+    return path.lower().endswith((".md", ".markdown"))
+
+
+def markdown_code_lines(text: str) -> list[str]:
+    """The lines of ``text`` inside fenced code blocks; every other line becomes empty.
+
+    Line numbers are preserved, so a hit can still point at the right README line.
+    """
+    out: list[str] = []
+    fence: str | None = None
+    for line in text.splitlines():
+        match = FENCE_RE.match(line)
+        if match and (fence is None or match.group(1) == fence):
+            fence = match.group(1) if fence is None else None
+            out.append("")
+        else:
+            out.append(line if fence else "")
+    return out
+
+
+def command_head(line: str) -> str:
+    """First word of a documented shell command, after a prompt and ``uv run`` / ``python -m``."""
+    rest = COMMAND_PREFIX_RE.sub("", line.strip(), count=1)
+    return rest.split(maxsplit=1)[0] if rest else ""
+
+
 def scan_text_commands(path: str, text: str, project: ProjectIndex, out: EntryPoints) -> None:
     for line in text.splitlines():
         if SERVER_RE.search(line):
@@ -91,6 +124,8 @@ def find_entrypoints(project: ProjectIndex, files: dict[str, str], config: Confi
     for path, text in files.items():
         if is_script_file(path):
             scan_text_commands(path, text, project, out)
+        elif is_markdown(path):  # e.g. a README's "uvicorn app.main:app" run instructions
+            scan_text_commands(path, "\n".join(markdown_code_lines(text)), project, out)
         elif path.endswith("pyproject.toml"):
             scan_pyproject(text, project, out)
     for name in config.root_modules:
